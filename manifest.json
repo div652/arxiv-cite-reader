@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "arXiv Cite Reader",
+  "version": "2.0.0",
+  "description": "A PDF reader with highlights, regex search and citation cards; plus citation hover cards and title swapping on arXiv HTML pages.",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "declarativeNetRequestWithHostAccess",
+    "webRequest",
+    "webNavigation"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "web_accessible_resources": [
+    { "resources": ["viewer/viewer.html"], "matches": ["<all_urls>"] }
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://arxiv.org/html/*",
+        "https://www.arxiv.org/html/*",
+        "https://ar5iv.labs.arxiv.org/html/*",
+        "https://ar5iv.org/html/*"
+      ],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
