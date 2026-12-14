@@ -67,6 +67,7 @@
     <div class="tb-group">
       <button id="btnFind" class="tb-btn" title="Find (Ctrl+F)"><svg><use href="#i-search"/></svg></button>
       <button id="btnPrint" class="tb-btn" title="Print (Ctrl+P)"><svg><use href="#i-print"/></svg></button>
+      <span id="saveState" aria-live="polite"></span>
       <button id="btnSave" class="tb-btn" title="Save (Ctrl+S)"><svg><use href="#i-save"/></svg></button>
       <button id="btnMore" class="tb-btn" title="More"><svg><use href="#i-more"/></svg></button>
     </div>
@@ -75,6 +76,7 @@
   <div id="hlMenu" class="menu" hidden></div>
   <div id="moreMenu" class="menu" hidden>
     <button data-act="builtin">Open in the browser's PDF viewer</button>
+    <button data-act="copy">Save a copy… (Ctrl+Shift+S)</button>
     <button data-act="original">Download original PDF</button>
   </div>
 

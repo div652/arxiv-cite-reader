@@ -296,3 +296,9 @@ body.mode-text .page, body.mode-text .textLayer, body.mode-text .textLayer span 
   #printContainer { display: block; }
   #printContainer img { display: block; width: 100%; page-break-after: always; break-after: page; }
 }
+
+/* Autosave status next to the Save button */
+#saveState { font-size: 12px; color: #616161; margin-right: 4px; white-space: nowrap; }
+#saveState.error, #saveState.nohelper { color: #c42b1c; cursor: help; }
+#saveState.saved { animation: pr-fade-out 3s 2s forwards; }
+@keyframes pr-fade-out { to { opacity: 0; } }

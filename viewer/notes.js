@@ -75,6 +75,12 @@ export class Notes {
       else chrome.storage.local.remove(this.storageKey);
     };
     now ? write() : (this.saveTimer = setTimeout(write, 300));
+    this.onChange?.();
+  }
+  // Take the text boxes stored in the PDF file itself (before anything is drawn).
+  replace(items) {
+    this.items = items;
+    this.#save(true);
   }
 
   #find(id) {

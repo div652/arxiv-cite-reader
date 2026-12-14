@@ -3,7 +3,8 @@ import { $, el, send, toast, renderedViews, BROWSER } from "./util.js";
 import { Highlighter, COLORS } from "./highlights.js";
 import { Search } from "./search.js";
 import { Citations } from "./cites.js";
-import { savePdf } from "./save.js";
+import { savePdf, hasReaderData, extractOwn } from "./save.js";
+import { DiskSaver, saveAsDialog } from "./disk.js";
 import { LinkPreview } from "./preview.js";
 import { Notes } from "./notes.js";
 
@@ -44,6 +45,10 @@ async function fetchBytes(url) {
   });
 }
 
+// Highlights/text boxes the reader saved into this file earlier: taken out of the
+// PDF before display (so they aren't drawn twice) and made editable again.
+let fileData = null;
+
 async function openDocument() {
   const common = {
     cMapUrl: asset("cmaps/"),
@@ -53,7 +58,15 @@ async function openDocument() {
     isEvalSupported: false,
     enableXfa: false,
   };
-  const src = fileUrl.startsWith("file:") ? { data: await fetchBytes(fileUrl) } : { url: fileUrl, withCredentials: true };
+  let src;
+  if (fileUrl.startsWith("file:")) {
+    let data = await fetchBytes(fileUrl);
+    if (hasReaderData(data)) {
+      fileData = await extractOwn(data);
+      data = fileData.bytes;
+    }
+    src = { data };
+  } else src = { url: fileUrl, withCredentials: true };
   const task = pdfjsLib.getDocument({ ...src, ...common });
   task.onPassword = (update, reason) => {
     const pw = prompt(reason === 2 ? "Incorrect password. Try again:" : "This PDF is password protected. Password:");
@@ -100,6 +113,15 @@ const search = new Search({ pdfDoc, pdfViewer, eventBus });
 const cites = new Citations({ pdfDoc, pdfViewer, linkService, container, fileUrl });
 const notes = new Notes({ pdfViewer, container, storageKey: `pdfnotes:${fingerprint}`, onPlaced: () => setMode("text") });
 await Promise.all([highlighter.load(), notes.load()]);
+
+// The file wins over this browser's copy, unless this browser has edits that never reached the file.
+const disk = new DiskSaver({ fileUrl, fingerprint, build: () => buildPdf(), onState: showSaveState });
+await disk.init();
+if (fileData && !(await chrome.storage.local.get(disk.dirtyKey))[disk.dirtyKey]) {
+  highlighter.replace(fileData.highlights);
+  notes.replace(fileData.notes);
+}
+highlighter.onChange = notes.onChange = () => disk.changed();
 
 eventBus.on("pagerendered", ({ source }) => {
   highlighter.renderPage(source);
@@ -279,17 +301,70 @@ chrome.storage.local.get("pdfTitlesOn").then(({ pdfTitlesOn }) => setTitles(pdfT
 // ---- Find / print / save / more ----
 $("#btnFind").onclick = () => search.open();
 
+// ---- Saving ----
+// Ctrl+S writes into the file itself (local PDFs) or into the copy picked on the
+// first save (web PDFs); after that every change autosaves. Needs the save helper.
+const pdfName = () => {
+  const n = fileName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "document";
+  return n.toLowerCase().endsWith(".pdf") ? n : `${n}.pdf`;
+};
+const buildPdf = async () => savePdf(await pdfDoc.getData(), highlighter.items, notes.items, { fingerprint });
+const HELPER_HINT = "To save into the same file, run install-helper.cmd in the extension folder once (see README).";
+
+const saveState = $("#saveState");
+function showSaveState(state, detail) {
+  const text = { saving: "Saving…", saved: "Saved", unsaved: "Unsaved changes", error: "Not saved", nohelper: "Not saved" }[state] || "";
+  saveState.textContent = text;
+  saveState.className = state;
+  saveState.title =
+    state === "nohelper" ? HELPER_HINT :
+    state === "error" ? `Couldn't write ${disk.target}: ${detail}` :
+    disk.target ? `Saving to ${disk.target}` : "";
+  if (state === "error") toast(`Couldn't save: ${detail}`, 6000);
+  if (state === "nohelper" && !showSaveState.hinted) (showSaveState.hinted = true), toast(HELPER_HINT, 8000);
+}
+
 async function save() {
   try {
+    if (disk.target) {
+      const res = await disk.flush();
+      if (res.ok) return toast(`Saved to ${disk.target}`);
+      if (!res.missing) return; // showSaveState already reported it
+      // No helper: fall back to a copy in the browser's download folder.
+      download(await buildPdf(), pdfName());
+      return toast(`Saved a copy instead. ${HELPER_HINT}`, 8000);
+    }
+    // A web PDF's first save: pick where the local copy lives.
     toast("Saving…");
-    const bytes = await savePdf(await pdfDoc.getData(), highlighter.items, notes.items);
-    download(bytes, fileName.toLowerCase().endsWith(".pdf") ? fileName : `${fileName}.pdf`);
-    toast("Saved to your Downloads folder");
+    const path = await saveAsDialog(await buildPdf(), pdfName());
+    if (!path) return toast("Not saved");
+    await disk.setTarget(path);
+    showSaveState("saved");
+    const helper = await DiskSaver.helperAvailable();
+    toast(helper ? `Saved to ${path}. Changes now save there automatically.` : `Saved to ${path}. ${HELPER_HINT}`, 6000);
   } catch (err) {
     console.error(err);
     toast(`Save failed: ${err.message}`, 5000);
   }
 }
+
+async function saveCopy() {
+  try {
+    const path = await saveAsDialog(await buildPdf(), pdfName());
+    if (path) toast(`Saved a copy to ${path}`);
+  } catch (err) {
+    toast(`Save failed: ${err.message}`, 5000);
+  }
+}
+
+// Don't lose the last 2 seconds: write when the tab is hidden, warn when closing mid-save.
+document.addEventListener("visibilitychange", () => document.hidden && disk.pending && disk.flush());
+window.addEventListener("beforeunload", (e) => {
+  if (!disk.pending && !disk.writing) return;
+  disk.flush();
+  e.preventDefault();
+  e.returnValue = "";
+});
 function download(bytes, name) {
   const a = el("a");
   a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
@@ -340,6 +415,7 @@ moreMenu.onclick = async (e) => {
   const act = e.target.closest("button")?.dataset.act;
   moreMenu.hidden = true;
   if (act === "builtin") openInBuiltIn();
+  if (act === "copy") saveCopy();
   if (act === "original") download(await pdfDoc.getData(), fileName);
 };
 
@@ -360,7 +436,7 @@ document.addEventListener("keydown", (e) => {
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   if (mod && k === "f") return e.preventDefault(), search.open();
-  if (mod && k === "s") return e.preventDefault(), save();
+  if (mod && k === "s") return e.preventDefault(), e.shiftKey ? saveCopy() : save();
   if (mod && k === "p") return e.preventDefault(), print();
   if (mod && (k === "=" || k === "+")) return e.preventDefault(), zoom(1);
   if (mod && k === "-") return e.preventDefault(), zoom(-1);
@@ -376,4 +452,4 @@ document.addEventListener("keydown", (e) => {
 });
 
 // Debug/test handle.
-window.__reader = { pdfViewer, pdfDoc, highlighter, notes, search, cites, eventBus };
+window.__reader = { pdfViewer, pdfDoc, highlighter, notes, search, cites, eventBus, disk };

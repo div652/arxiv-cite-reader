@@ -36,6 +36,12 @@ export class Highlighter {
     this.version = (this.version || 0) + 1; // lets cached renders (link previews) know to redraw
     if (this.items.length) chrome.storage.local.set({ [this.storageKey]: this.items });
     else chrome.storage.local.remove(this.storageKey);
+    this.onChange?.();
+  }
+  // Take the highlights stored in the PDF file itself (before anything is drawn).
+  replace(items) {
+    this.items = items;
+    this.#save();
   }
   setColor(c) {
     this.color = c;

@@ -1,14 +1,16 @@
 {
   "manifest_version": 3,
   "name": "arXiv Cite Reader",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "A PDF reader with highlights, regex search and citation cards; plus citation hover cards and title swapping on arXiv HTML pages.",
   "permissions": [
     "storage",
     "unlimitedStorage",
     "declarativeNetRequestWithHostAccess",
     "webRequest",
-    "webNavigation"
+    "webNavigation",
+    "nativeMessaging",
+    "downloads"
   ],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "background.js" },

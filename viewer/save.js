@@ -1,4 +1,4 @@
-import { PDFDocument, PDFHexString, PDFString, StandardFonts } from "../vendor/pdf-lib.esm.min.js";
+import { PDFDocument, PDFHexString, PDFString, PDFName, PDFDict, PDFRef, StandardFonts } from "../vendor/pdf-lib.esm.min.js";
 import { RGB } from "./highlights.js";
 import { NOTE_COLORS, NOTE_BG, NOTE_BORDER, PAD_X, PAD_Y, LINE, wrapText } from "./notes.js";
 
@@ -6,15 +6,27 @@ const pdfDate = (d = new Date()) => `D:${d.toISOString().replace(/[-:T]/g, "").s
 
 const unit = (c) => c.map((v) => +(v / 255).toFixed(3)).join(" ");
 
+const MARK = "PRReader"; // catalog key: this file was last written by the reader
+const DATA = "PRData"; // per-annotation key: the reader's own JSON for that item
+
 // Write highlights into the PDF as standard /Highlight annotations (what Edge
 // and Acrobat produce), each with a multiply-blended appearance stream, and
-// text boxes as /FreeText annotations drawn as sticky notes.
-export async function savePdf(bytes, items, notes = []) {
+// text boxes as /FreeText annotations drawn as sticky notes. Each one also
+// carries its reader data (/PRData), so reopening the file makes them editable again.
+// `bytes` must be free of the reader's earlier annotations (see extractOwn).
+export async function savePdf(bytes, items, notes = [], { fingerprint } = {}) {
   const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
   const ctx = doc.context;
   const pages = doc.getPages();
+  doc.catalog.set(PDFName.of(MARK), PDFString.of(pdfDate()));
+  // pdf.js names a PDF by its /ID; give ID-less files one equal to the current
+  // fingerprint so the saved file keeps its highlights' storage key.
+  if (!ctx.trailerInfo.ID && /^[0-9a-f]{32}$/i.test(fingerprint || "")) {
+    ctx.trailerInfo.ID = ctx.obj([PDFHexString.of(fingerprint), PDFHexString.of(fingerprint)]);
+  }
 
   for (const h of items) {
+    let first = true;
     const [r, g, b] = RGB[h.color].map((v) => +(v / 255).toFixed(3));
     for (const part of h.parts) {
       const page = pages[part.page];
@@ -48,11 +60,56 @@ export async function savePdf(bytes, items, notes = []) {
         Contents: PDFHexString.fromText(h.text || ""),
         AP: { N: ctx.register(ap) },
       });
+      if (first) annot.set(PDFName.of(DATA), PDFHexString.fromText(JSON.stringify(h)));
+      first = false;
       page.node.addAnnot(ctx.register(annot));
     }
   }
   if (notes.some((n) => n.text.trim())) await addNotes(doc, notes);
-  return doc.save();
+  // Uncompressed objects keep the /PRReader mark findable with a plain byte search.
+  return doc.save({ useObjectStreams: false });
+}
+
+// Did the reader write this file? (cheap check before parsing it)
+export const hasReaderData = (bytes) => new TextDecoder("latin1").decode(bytes).includes(`/${MARK}`);
+
+// Take the reader's own annotations back out of a saved file: returns their
+// data (to edit again) and the PDF without them (to display and re-save from).
+export async function extractOwn(bytes) {
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+  const ctx = doc.context;
+  const highlights = new Map(), notes = [];
+  const drop = (ref) => ref instanceof PDFRef && ctx.delete(ref);
+  for (const page of doc.getPages()) {
+    const annots = page.node.Annots();
+    if (!annots) continue;
+    for (let i = annots.size() - 1; i >= 0; i--) {
+      const ref = annots.get(i);
+      const dict = ctx.lookup(ref);
+      if (!(dict instanceof PDFDict)) continue;
+      const nm = dict.lookup(PDFName.of("NM"));
+      const name = nm?.decodeText ? nm.decodeText() : "";
+      if (!/^pr(hl|note)-/.test(name)) continue;
+      const data = dict.lookup(PDFName.of(DATA));
+      if (data?.decodeText) {
+        try {
+          const item = JSON.parse(data.decodeText());
+          name.startsWith("prhl-") ? highlights.set(item.id, item) : notes.push(item);
+        } catch {}
+      }
+      // Remove the annotation with its drawing and fonts, so files don't grow with each save.
+      const ap = dict.lookup(PDFName.of("AP"));
+      const n = ap instanceof PDFDict ? ap.get(PDFName.of("N")) : null;
+      const res = n instanceof PDFRef ? ctx.lookup(n)?.dict?.lookup(PDFName.of("Resources")) : null;
+      const fonts = res instanceof PDFDict ? res.lookup(PDFName.of("Font")) : null;
+      if (fonts instanceof PDFDict) for (const [, v] of fonts.entries()) drop(v);
+      drop(n);
+      annots.remove(i);
+      drop(ref);
+    }
+  }
+  doc.catalog.delete(PDFName.of(MARK));
+  return { bytes: await doc.save({ useObjectStreams: false }), highlights: [...highlights.values()], notes };
 }
 
 async function addNotes(doc, notes) {
@@ -105,6 +162,7 @@ async function addNotes(doc, notes) {
       NM: PDFString.of(`prnote-${n.id}`),
       M: PDFString.of(pdfDate()),
       AP: { N: ctx.register(ap) },
+      [DATA]: PDFHexString.fromText(JSON.stringify(n)),
     });
     page.node.addAnnot(ctx.register(annot));
   }
