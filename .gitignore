@@ -4,3 +4,4 @@ Thumbs.db
 node_modules/
 __pycache__/
 native-host/com.div652.cite_reader.json
+backups/

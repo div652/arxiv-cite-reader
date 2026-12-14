@@ -27,11 +27,34 @@ function Send-Reply($obj) {
   $stdout.Flush()
 }
 
+# Before overwriting, keep the file as it was before the reader first wrote it,
+# plus at most one copy per hour (newest 20), in <extension folder>\backups.
+function Backup-Pdf($path) {
+  $dir = Join-Path (Split-Path -Parent $PSScriptRoot) "backups"
+  [IO.Directory]::CreateDirectory($dir) | Out-Null
+  $sha = [Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($path.ToLower()))
+  $tag = -join ($sha[0..3] | ForEach-Object { '{0:x2}' -f $_ })
+  $base = "$([IO.Path]::GetFileNameWithoutExtension($path)) [$tag]"
+  $first = Join-Path $dir "$base before-reader.pdf"
+  if (-not [IO.File]::Exists($first)) { [IO.File]::Copy($path, $first); return }
+  $old = @(Get-ChildItem -LiteralPath $dir -Filter "$base 2*.pdf" | Sort-Object Name -Descending)
+  $newest = if ($old.Count) { $old[0].LastWriteTime } else { [DateTime]::MinValue }
+  $paths = @($old | ForEach-Object { $_.FullName })
+  if ($newest -lt (Get-Date).AddHours(-1)) {
+    $copy = Join-Path $dir "$base $(Get-Date -Format 'yyyy-MM-dd HHmm').pdf"
+    [IO.File]::Copy($path, $copy, $true)
+    [IO.File]::SetLastWriteTime($copy, (Get-Date))
+    $paths = @($copy) + $paths
+  }
+  $paths | Select-Object -Skip 20 | ForEach-Object { Remove-Item -LiteralPath $_ -Force }
+}
+
 function Write-Pdf($path, $data) {
   if (-not [IO.Path]::IsPathRooted($path) -or $path -notmatch '\.pdf$') { throw "Not a PDF path: $path" }
   if (-not [IO.File]::Exists($path)) { throw "File not found: $path" }
   $bytes = [Convert]::FromBase64String($data)
   if ($bytes.Length -lt 64 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 5) -ne '%PDF-') { throw "Refusing to write: not a PDF" }
+  Backup-Pdf $path
   # Write next to the file, then swap it in, so a crash never leaves half a PDF.
   $tmp = "$path.citereader-tmp"
   [IO.File]::WriteAllBytes($tmp, $bytes)

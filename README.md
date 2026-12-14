@@ -30,7 +30,9 @@ Two parts:
 | Ctrl+P, Ctrl +/−, Ctrl+wheel, Ctrl+] | Print, zoom, rotate |
 | ⋯ menu | Open in the browser's own PDF viewer (Edge or Chrome), or download the original |
 
-Highlights and text boxes are also kept in the browser per PDF. Reopening a saved file brings them back from the file itself, still editable, in either browser or on another device.
+Highlights and text boxes are also kept in the browser per PDF. Reopening a saved file merges what's in the file with what this browser has, so nothing is dropped. Things you delete stay deleted everywhere. Highlights and boxes saved by older versions (Ctrl+S copies) come back editable too.
+
+**Backups:** before overwriting a PDF, the helper copies it to `backups/` in this folder: once as `<name> [id] before-reader.pdf` (the file before the reader ever wrote to it), then at most once an hour (newest 20 kept).
 
 **Limits**
 - Citation cards and tags need clickable citations in the PDF. Most arXiv/LaTeX papers have them; some old or Word-made PDFs don't.

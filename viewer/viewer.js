@@ -3,7 +3,7 @@ import { $, el, send, toast, renderedViews, BROWSER } from "./util.js";
 import { Highlighter, COLORS } from "./highlights.js";
 import { Search } from "./search.js";
 import { Citations } from "./cites.js";
-import { savePdf, hasReaderData, extractOwn } from "./save.js";
+import { savePdf, extractOwn } from "./save.js";
 import { DiskSaver, saveAsDialog } from "./disk.js";
 import { LinkPreview } from "./preview.js";
 import { Notes } from "./notes.js";
@@ -61,10 +61,12 @@ async function openDocument() {
   let src;
   if (fileUrl.startsWith("file:")) {
     let data = await fetchBytes(fileUrl);
-    if (hasReaderData(data)) {
-      fileData = await extractOwn(data);
-      data = fileData.bytes;
+    try {
+      fileData = await extractOwn(data.slice());
+    } catch (err) {
+      console.warn("Couldn't read the reader's annotations from this file", err);
     }
+    if (fileData) data = fileData.bytes;
     src = { data };
   } else src = { url: fileUrl, withCredentials: true };
   const task = pdfjsLib.getDocument({ ...src, ...common });
@@ -114,14 +116,38 @@ const cites = new Citations({ pdfDoc, pdfViewer, linkService, container, fileUrl
 const notes = new Notes({ pdfViewer, container, storageKey: `pdfnotes:${fingerprint}`, onPlaced: () => setMode("text") });
 await Promise.all([highlighter.load(), notes.load()]);
 
-// The file wins over this browser's copy, unless this browser has edits that never reached the file.
+// Merge what the file holds with this browser's copy: nothing is ever dropped
+// except items deleted on purpose (tracked as ids, in the file and in storage).
+// For an item in both, the file's version wins unless this browser has edits
+// that never reached the file, or the file's copy was rebuilt from a pre-2.1 save.
 const disk = new DiskSaver({ fileUrl, fingerprint, build: () => buildPdf(), onState: showSaveState });
 await disk.init();
-if (fileData && !(await chrome.storage.local.get(disk.dirtyKey))[disk.dirtyKey]) {
-  highlighter.replace(fileData.highlights);
-  notes.replace(fileData.notes);
+const delKey = `pdfdel:${fingerprint}`;
+const deleted = new Set([...((await chrome.storage.local.get(delKey))[delKey] || []), ...(fileData?.deleted || [])]);
+if (fileData) {
+  const dirty = !!(await chrome.storage.local.get(disk.dirtyKey))[disk.dirtyKey];
+  const merge = (fromFile, mine) => {
+    const all = new Map(mine.map((x) => [x.id, x]));
+    for (const x of fromFile) if (!all.has(x.id) || (!dirty && !fileData.legacy.has(x.id))) all.set(x.id, x);
+    return [...all.values()].filter((x) => !deleted.has(x.id));
+  };
+  const ids = (list) => list.map((x) => x.id).sort().join();
+  const hl = merge(fileData.highlights, highlighter.items);
+  const nt = merge(fileData.notes, notes.items).filter((n) => n.text.trim());
+  const fileBehind = ids(hl) !== ids(fileData.highlights) || ids(nt) !== ids(fileData.notes) || dirty || fileData.legacy.size > 0;
+  highlighter.replace(hl);
+  notes.replace(nt);
+  if (fileBehind) setTimeout(() => disk.changed(), 0); // bring the file up to date
 }
-highlighter.onChange = notes.onChange = () => disk.changed();
+let knownIds = new Set([...highlighter.items, ...notes.items].map((x) => x.id));
+highlighter.onChange = notes.onChange = () => {
+  const now = new Set([...highlighter.items, ...notes.items].map((x) => x.id));
+  let gone = false;
+  for (const id of knownIds) if (!now.has(id)) deleted.add(id), (gone = true);
+  knownIds = now;
+  if (gone) chrome.storage.local.set({ [delKey]: [...deleted].slice(-500) });
+  disk.changed();
+};
 
 eventBus.on("pagerendered", ({ source }) => {
   highlighter.renderPage(source);
@@ -308,7 +334,7 @@ const pdfName = () => {
   const n = fileName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "document";
   return n.toLowerCase().endsWith(".pdf") ? n : `${n}.pdf`;
 };
-const buildPdf = async () => savePdf(await pdfDoc.getData(), highlighter.items, notes.items, { fingerprint });
+const buildPdf = async () => savePdf(await pdfDoc.getData(), highlighter.items, notes.items, { fingerprint, deleted: [...deleted] });
 const HELPER_HINT = "To save into the same file, run install-helper.cmd in the extension folder once (see README).";
 
 const saveState = $("#saveState");
